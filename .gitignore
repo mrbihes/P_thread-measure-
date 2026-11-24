@@ -1,0 +1,35 @@
+# Operating System files
+.DS_Store
+Thumbs.db
+*~
+.directory
+
+# Editor / IDE settings
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & temporary files
+*.log
+logs/
+tmp/
+temp/
+
+
+# Common dependency & build folders
+node_modules/
+dist/
+build/
+out/
+res/
+__pycache__/
+*.pyc
+.venv/
+venv/
