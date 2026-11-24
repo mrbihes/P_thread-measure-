@@ -1,13 +1,14 @@
 
 #!/bin/bash
 
-RESULT_FILE_CACHE="res/cache-line-size.txt"
-RESULT_FILE_GOVERNOR="res/governor.txt"
-RESULT_FILE_LSCPU="res/lscpu.txt"
-RESULT_FILE_LSCPU_E="res/lscpu-e.txt"
+RESULT_FILE_CACHE="res/0/cache-line-size.txt"
+RESULT_FILE_GOVERNOR="res/0/governor.txt"
+RESULT_FILE_LSCPU="res/0/lscpu.txt"
+RESULT_FILE_LSCPU_E="res/0/lscpu-e.txt"
 
 rm -rf ./build ./res
 mkdir -p ./build ./res
+mkdir -p ./res/0 ./res/1 ./res/2 ./res/3 ./build/1 ./build/2 ./build/3
 
 echo -e "called 0_initial.sh \n"
  

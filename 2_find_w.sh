@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SRC_FILE="src/benchmark_1S.c"
-BIN_FILE="build/benchmark_1S"
-RESULT_FILE="res/calibrated_iterations.txt"
-OUT_FILE="res/w_calibration.txt"
+SRC_FILE="src/2/benchmark_1S.c"
+BIN_FILE="build/2/benchmark_1S"
+RESULT_FILE="res/1/calibrated_iterations.txt"
+OUT_FILE="res/2/w_calibration.txt"
+STRUCT_FILE="res/2/struct_results.txt"
 
-rm -f "$BIN_FILE" "$OUT_FILE"
+rm -f "$BIN_FILE" "$OUT_FILE" "$STRUCT_FILE"
 
 # ==================  Read Itration  ========================
 if [[ ! -f "$RESULT_FILE" ]]; then
@@ -51,12 +52,18 @@ measure_median() {
     local W="$1"
     local tw_vals=()
     local tc_vals=()
-    local tw tc _
+    local tw tc _ out
 
     for ((r = 1; r <= RUNS; r++)); do
-        read -r tw tc _ <<< "$("$BIN_FILE" "$TOTAL_ITERS" "$W")"
+        out=$("$BIN_FILE" "$TOTAL_ITERS" "$W")
+        read -r tw tc _ <<< "$(head -n 1 <<< "$out")"
         tw_vals+=("$tw")
         tc_vals+=("$tc")
+
+        {
+            echo "=== W=$W | Run=$r ==="
+            tail -n +2 <<< "$out"
+        } >> "$STRUCT_FILE"
     done
 
     local med_tw med_tc med_f
@@ -131,3 +138,4 @@ read -r W_01 F_MEAS_01 <<< "$(find_real_w 0.1)"
 } | tee "$OUT_FILE"
 
 echo "Calibration saved to $OUT_FILE"
+echo "Struct results saved to $STRUCT_FILE"

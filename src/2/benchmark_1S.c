@@ -89,7 +89,16 @@ int main(int argc, char *argv[]) {
     double t_C = (elapsed_c / (double)total_iters) * 1e9;
     double F_meas = t_C / (t_W + t_C);
 
-    // Output: <t_W_ns> <t_C_ns> <F_measured>
+    // Output
     printf("%.6f %.6f %.6f\n", t_W, t_C, F_meas);
+
+    printf("total=%llu max_score=%llu\n",
+           (unsigned long long)S.total,
+           (unsigned long long)S.max_score);
+    printf("hist=");
+    for (int b = 0; b < NBUCKETS; b++) {
+        printf("%llu%s", (unsigned long long)S.hist[b], (b + 1 < NBUCKETS) ? "," : "\n");
+    }
+
     return 0;
 }

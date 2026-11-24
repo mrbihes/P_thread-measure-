@@ -1,9 +1,9 @@
 #!/bin/bash
 
-SOURCE="src/benchmark_0S.c"
-ASM_FILE="build/benchmark_0S.s"
-EXE_FILE="build/benchmark_0S"
-RESULT_FILE="res/calibrated_iterations.txt"
+SOURCE="src/1/benchmark_0S.c"
+ASM_FILE="build/1/benchmark_0S.s"
+EXE_FILE="build/1/benchmark_0S"
+RESULT_FILE="res/1/calibrated_iterations.txt"
 
 HASH_CONSTANT="1099511628211"
 
