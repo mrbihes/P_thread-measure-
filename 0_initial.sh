@@ -9,6 +9,7 @@ RESULT_FILE_LSCPU_E="res/0/lscpu-e.txt"
 rm -rf ./build ./res
 mkdir -p ./build ./res
 mkdir -p ./res/0 ./res/1 ./res/2 ./res/3 ./build/1 ./build/2 ./build/3
+mkdir -p ./res/4 ./res/5 ./build/4 ./build/5
 
 echo -e "called 0_initial.sh \n"
  
