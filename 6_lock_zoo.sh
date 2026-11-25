@@ -208,16 +208,21 @@ echo "=== Running perf stat across all 5 locks (F=0.1, W=$W_01, N=$H) ==="
 } > "$PERF_FILE"
 
 if command -v perf >/dev/null 2>&1; then
+    sudo -v
     for L in "${LOCKS[@]}"; do
         echo "" | tee -a "$PERF_FILE"
         echo "--- perf stat: Lock=$L | Threads=$H | F=0.1 (W=$W_01) ---" | tee -a "$PERF_FILE"
         set +e
-        timeout "$RUN_TIMEOUT" perf stat -e cycles,instructions,cache-references,cache-misses,context-switches,cpu-migrations \
-            "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W_01" "$H" --bench 2>&1 | tee -a "$PERF_FILE"
-        rc_perf=${PIPESTATUS[0]}
+        timeout "$RUN_TIMEOUT" sudo perf stat -e cycles,instructions,cache-references,cache-misses,context-switches,cpu-migrations \
+            "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W_01" "$H" --bench >"${PERF_FILE}.tmp" 2>&1
+        rc_perf=$?
         set -e
+        cat "${PERF_FILE}.tmp" | tee -a "$PERF_FILE"
+        rm -f "${PERF_FILE}.tmp"
         if [[ "$rc_perf" -eq 124 ]]; then
             echo "Status: time_out (>=60s)" | tee -a "$PERF_FILE"
+        elif [[ "$rc_perf" -ne 0 ]]; then
+            echo "Status: perf_error (rc=$rc_perf)" | tee -a "$PERF_FILE"
         fi
     done
 else
