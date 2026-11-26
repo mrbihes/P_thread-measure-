@@ -198,32 +198,39 @@ done
 
 ### ==================  perf stat Profiling (F=0.1, N=H)  ========================
 echo ""
-echo "=== Running perf stat across all 5 locks (F=0.1, W=$W_01, N=$H) ==="
+echo "=== Running perf stat across all 5 locks, F in {${F_TARGETS[*]}}, and N in {${THREAD_COUNTS[*]}} ==="
 {
-    echo "PERF_TARGET_F=0.1"
-    echo "W=$W_01"
-    echo "THREADS=$H"
+    echo "PERF_F_TARGETS=${F_TARGETS[*]}"
+    echo "W_F0.5=$W_05"
+    echo "W_F0.1=$W_01"
+    echo "THREADS_LIST=${THREAD_COUNTS[*]}"
     echo "TOTAL_ITERS=$TOTAL_ITERS"
     echo "TIMEOUT=$RUN_TIMEOUT"
 } > "$PERF_FILE"
 
 if command -v perf >/dev/null 2>&1; then
     sudo -v
-    for L in "${LOCKS[@]}"; do
-        echo "" | tee -a "$PERF_FILE"
-        echo "--- perf stat: Lock=$L | Threads=$H | F=0.1 (W=$W_01) ---" | tee -a "$PERF_FILE"
-        set +e
-        timeout "$RUN_TIMEOUT" sudo perf stat -e cycles,instructions,cache-references,cache-misses,context-switches,cpu-migrations \
-            "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W_01" "$H" --bench >"${PERF_FILE}.tmp" 2>&1
-        rc_perf=$?
-        set -e
-        cat "${PERF_FILE}.tmp" | tee -a "$PERF_FILE"
-        rm -f "${PERF_FILE}.tmp"
-        if [[ "$rc_perf" -eq 124 ]]; then
-            echo "Status: time_out (>=60s)" | tee -a "$PERF_FILE"
-        elif [[ "$rc_perf" -ne 0 ]]; then
-            echo "Status: perf_error (rc=$rc_perf)" | tee -a "$PERF_FILE"
-        fi
+    for idx in "${!F_TARGETS[@]}"; do
+        TARGET_F="${F_TARGETS[$idx]}"
+        W="${W_VALUES[$idx]}"
+        for L in "${LOCKS[@]}"; do
+            for N in "${THREAD_COUNTS[@]}"; do
+                echo "" | tee -a "$PERF_FILE"
+                echo "--- perf stat: Lock=$L | Threads=$N | F=$TARGET_F (W=$W) ---" | tee -a "$PERF_FILE"
+                set +e
+                timeout "$RUN_TIMEOUT" sudo perf stat -e cycles,instructions,cache-references,cache-misses,context-switches,cpu-migrations \
+                    "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W" "$N" --bench >"${PERF_FILE}.tmp" 2>&1
+                rc_perf=$?
+                set -e
+                cat "${PERF_FILE}.tmp" | tee -a "$PERF_FILE"
+                rm -f "${PERF_FILE}.tmp"
+                if [[ "$rc_perf" -eq 124 ]]; then
+                    echo "Status: time_out (>=60s)" | tee -a "$PERF_FILE"
+                elif [[ "$rc_perf" -ne 0 ]]; then
+                    echo "Status: perf_error (rc=$rc_perf)" | tee -a "$PERF_FILE"
+                fi
+            done
+        done
     done
 else
     echo "Warning: 'perf' command not found; skipping perf stat." | tee -a "$PERF_FILE"
