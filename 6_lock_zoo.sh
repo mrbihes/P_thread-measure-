@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INC_DIR="rc/6/locks.h"
+INC_DIR="src/6/locks.h"
 SRC_LOCKS="src/6/locks.c"
 SRC_BENCH="src/6/benchmark_lock_zoo.c"
 
