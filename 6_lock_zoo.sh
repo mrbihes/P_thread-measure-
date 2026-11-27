@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INC_DIR="src/6/locks.h"
+INC_DIR="src/6"
 SRC_LOCKS="src/6/locks.c"
 SRC_BENCH="src/6/benchmark_lock_zoo.c"
 
@@ -17,9 +17,12 @@ W_FILE="res/2/w_calibration.txt"
 VERIFY_FILE="$RES_DIR/correctness_results.txt"
 BENCH_FILE="$RES_DIR/lock_zoo_results.txt"
 PAUSE_CMP_FILE="$RES_DIR/pause_comparison.txt"
+PERF_DIR="$RES_DIR/perf"
+RUN_OUT_DIR="$RES_DIR/runs"
 PERF_FILE="$RES_DIR/perf_results.txt"
+CSV_FILE="$RES_DIR/lock_zoo_runs.csv"
 
-mkdir -p "$BUILD_DIR" "$RES_DIR"
+mkdir -p "$BUILD_DIR" "$RES_DIR" "$PERF_DIR" "$RUN_OUT_DIR"
 
 # Clean previous outputs of this script
 rm -f "$BIN_PAUSE" "$BIN_NOPAUSE" "$VERIFY_FILE" "$BENCH_FILE" "$PAUSE_CMP_FILE" "$PERF_FILE"
@@ -56,6 +59,7 @@ if [[ ! "$W_01" =~ ^[0-9]+$ ]]; then
 fi
 
 RUN_TIMEOUT="60s"
+REPS=3
 H=6
 TWO_H=$((2 * H))
 LOCKS=("TAS" "TTAS" "TTAS_BACKOFF" "TICKET" "MUTEX")
@@ -102,142 +106,81 @@ for L in "${LOCKS[@]}"; do
         "$L" "$exp_tot" "$act_tot" "$exp_hist" "$act_hist" "$max_score" "$status" | tee -a "$VERIFY_FILE"
 done
 
-### ==================  Main Benchmark (-DUSE_PAUSE)  ========================
-echo ""
-echo "=== Running Lock Zoo Benchmark (-DUSE_PAUSE, N = ${THREAD_COUNTS[*]}) ==="
-{
-    echo "TOTAL_ITERS=$TOTAL_ITERS"
-    echo "W_F0.5=$W_05"
-    echo "W_F0.1=$W_01"
-    echo "FLAGS=-O2 -DUSE_PAUSE"
-    echo "TIMEOUT=$RUN_TIMEOUT"
-} > "$BENCH_FILE"
+### ================== Benchmark + perf together ========================
+# Probe counters before measuring; use software counters if hardware is unavailable.
+PERF_PREFIX=()
+EVENTS="task-clock,context-switches"
+USE_PERF=0
+export LC_ALL=C
+if command -v perf >/dev/null 2>&1; then
+    if perf stat -e "$EVENTS" true >/dev/null 2>&1; then
+        USE_PERF=1
+    elif command -v sudo >/dev/null 2>&1 && sudo -v && sudo perf stat -e "$EVENTS" true >/dev/null 2>&1; then
+        USE_PERF=1
+        PERF_PREFIX=(sudo)
+    fi
+    if [[ "$USE_PERF" -eq 1 ]] && "${PERF_PREFIX[@]}" perf stat -e "$EVENTS,cycles,instructions,cache-misses" true >/dev/null 2>&1; then
+        EVENTS="$EVENTS,cycles,instructions,cache-misses"
+    fi
+fi
+printf 'USE_PERF=%s\nEVENTS=%s\n' "$USE_PERF" "$EVENTS" > "$PERF_FILE"
+echo 'lock,N,F,run,variant,time_s,expected_total,actual_total,expected_hist_sum,actual_hist_sum,max_score,status,ok' > "$CSV_FILE"
+printf 'TOTAL_ITERS=%s\nTIMEOUT=%s\n' "$TOTAL_ITERS" "$RUN_TIMEOUT" > "$BENCH_FILE"
+printf 'TTAS F=0.1 | TOTAL_ITERS=%s\n' "$TOTAL_ITERS" > "$PAUSE_CMP_FILE"
+printf '%-14s %-6s %-6s %-5s %-12s %-16s %-16s %-20s %-20s %-12s\n' Lock N F Run Time_s Expected_total Actual_total Expected_hist_sum Actual_hist_sum Status >> "$BENCH_FILE"
+printf '%-14s %-6s %-5s %-12s %-16s %-16s %-12s\n' Variant N Run Time_s Expected_total Actual_total Status >> "$PAUSE_CMP_FILE"
+
+measure() {
+    local L="$1" N="$2" F="$3" W="$4" variant="$5" r="$6" bin="$7"
+    local tag="${L}_N${N}_F${F}_${variant}_r${r}"
+    local log="$PERF_DIR/perf_${tag}.log" output="$RUN_OUT_DIR/run_${tag}.txt"
+    local rc elapsed exp_tot act_tot exp_hist act_hist max_score status ok=0
+    # Redirect perf stderr separately from benchmark stdout. Both belong to the SAME invocation.
+    if [[ "$USE_PERF" -eq 1 ]]; then
+        if timeout --kill-after=5s "$RUN_TIMEOUT" "${PERF_PREFIX[@]}" perf stat -e "$EVENTS" \
+            "$bin" "$L" "$TOTAL_ITERS" "$W" "$N" --bench > "$output" 2> "$log"; then rc=0; else rc=$?; fi
+    else
+        echo 'perf unavailable; wall-clock only' > "$log"
+        if timeout --kill-after=5s "$RUN_TIMEOUT" "$bin" "$L" "$TOTAL_ITERS" "$W" "$N" --bench > "$output" 2>> "$log"; then rc=0; else rc=$?; fi
+    fi
+    if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+        elapsed=timeout; exp_tot="$TOTAL_ITERS"; act_tot=N/A
+        exp_hist=$((TOTAL_ITERS * 64)); act_hist=N/A; max_score=N/A; status=time_out
+    elif [[ "$rc" -eq 0 || "$rc" -eq 2 ]] && read -r elapsed exp_tot act_tot exp_hist act_hist max_score status < "$output" && [[ "$status" == OK || "$status" == MISMATCH ]]; then
+        if [[ "$rc" -eq 0 && "$status" == OK ]]; then ok=1; fi
+    else
+        elapsed=N/A; exp_tot="$TOTAL_ITERS"; act_tot=N/A
+        exp_hist=$((TOTAL_ITERS * 64)); act_hist=N/A; max_score=N/A; status="error_$rc"
+    fi
+    printf '\nStatus: %s (exit=%s)\n' "$status" "$rc" >> "$log"
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$L" "$N" "$F" "$r" "$variant" "$elapsed" "$exp_tot" "$act_tot" "$exp_hist" "$act_hist" "$max_score" "$status" "$ok" >> "$CSV_FILE"
+    printf '%s %s\n' "$tag" "$log" >> "$PERF_FILE"
+    if [[ "$variant" == USE_PAUSE ]]; then
+        printf '%-14s %-6s %-6s %-5s %-12s %-16s %-16s %-20s %-20s %-12s\n' "$L" "$N" "$F" "$r" "$elapsed" "$exp_tot" "$act_tot" "$exp_hist" "$act_hist" "$status" | tee -a "$BENCH_FILE"
+    fi
+    if [[ "$L" == TTAS && "$F" == 0.1 && ( "$N" == "$H" || "$N" == "$TWO_H" ) ]]; then
+        printf '%-14s %-6s %-5s %-12s %-16s %-16s %-12s\n' "$variant" "$N" "$r" "$elapsed" "$exp_tot" "$act_tot" "$status" >> "$PAUSE_CMP_FILE"
+    fi
+}
 
 for idx in "${!F_TARGETS[@]}"; do
     TARGET_F="${F_TARGETS[$idx]}"
     W="${W_VALUES[$idx]}"
-
-    {
-        echo ""
-        echo "--- Target_F=$TARGET_F | W=$W ---"
-        printf "%-14s %-10s %-16s %-16s %-20s %-20s %-12s %-10s\n" \
-            "Lock" "Threads" "Expected_total" "Actual_total" "Expected_hist_sum" "Actual_hist_sum" "Time_s" "Status"
-    } | tee -a "$BENCH_FILE"
-
     for L in "${LOCKS[@]}"; do
         for N in "${THREAD_COUNTS[@]}"; do
-            set +e
-            out=$(timeout "$RUN_TIMEOUT" "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W" "$N" --bench)
-            rc=$?
-            set -e
-
-            if [[ "$rc" -eq 124 ]]; then
-                printf "%-14s %-10s %-16s %-16s %-20s %-20s %-12s %-10s\n" \
-                    "$L" "$N" "$TOTAL_ITERS" "N/A" "$((TOTAL_ITERS * 64))" "N/A" ">=60s" "time_out" | tee -a "$BENCH_FILE"
-            elif [[ "$rc" -ne 0 ]]; then
-                echo "Error: Benchmark failed (rc=$rc) for lock $L, threads $N." >&2
-                exit "$rc"
-            else
-                read -r elapsed exp_tot act_tot exp_hist act_hist max_score status <<< "$out"
-                printf "%-14s %-10s %-16s %-16s %-20s %-20s %-12s %-10s\n" \
-                    "$L" "$N" "$exp_tot" "$act_tot" "$exp_hist" "$act_hist" "$elapsed" "$status" | tee -a "$BENCH_FILE"
-            fi
-        done
-    done
-done
-
-### ==================  Step 27: TTAS SPIN_HINT Comparison (F=0.1, N=H, N=2H)  ========================
-echo ""
-echo "=== Step 27: TTAS SPIN_HINT Comparison (F=0.1, W=$W_01, N=$H and N=$TWO_H) ==="
-{
-    echo "LOCK=TTAS"
-    echo "TARGET_F=0.1"
-    echo "W=$W_01"
-    echo "TOTAL_ITERS=$TOTAL_ITERS"
-    echo "TIMEOUT=$RUN_TIMEOUT"
-    echo ""
-    printf "%-14s %-10s %-14s %-16s %-16s %-10s\n" \
-        "Variant" "Threads" "Time_s" "Expected_total" "Actual_total" "Status"
-} | tee "$PAUSE_CMP_FILE"
-
-for N in "$H" "$TWO_H"; do
-    set +e
-    out_pause=$(timeout "$RUN_TIMEOUT" "$BIN_PAUSE" "TTAS" "$TOTAL_ITERS" "$W_01" "$N" --bench)
-    rc_p=$?
-    set -e
-
-    if [[ "$rc_p" -eq 124 ]]; then
-        printf "%-14s %-10s %-14s %-16s %-16s %-10s\n" \
-            "USE_PAUSE" "$N" ">=60s" "$TOTAL_ITERS" "N/A" "time_out" | tee -a "$PAUSE_CMP_FILE"
-    elif [[ "$rc_p" -ne 0 ]]; then
-        echo "Error: TTAS USE_PAUSE failed (rc=$rc_p) for threads $N." >&2
-        exit "$rc_p"
-    else
-        read -r el_p exp_p act_p _ _ _ st_p <<< "$out_pause"
-        printf "%-14s %-10s %-14s %-16s %-16s %-10s\n" \
-            "USE_PAUSE" "$N" "$el_p" "$exp_p" "$act_p" "$st_p" | tee -a "$PAUSE_CMP_FILE"
-    fi
-
-    set +e
-    out_nopause=$(timeout "$RUN_TIMEOUT" "$BIN_NOPAUSE" "TTAS" "$TOTAL_ITERS" "$W_01" "$N" --bench)
-    rc_np=$?
-    set -e
-
-    if [[ "$rc_np" -eq 124 ]]; then
-        printf "%-14s %-10s %-14s %-16s %-16s %-10s\n" \
-            "NO_PAUSE" "$N" ">=60s" "$TOTAL_ITERS" "N/A" "time_out" | tee -a "$PAUSE_CMP_FILE"
-    elif [[ "$rc_np" -ne 0 ]]; then
-        echo "Error: TTAS NO_PAUSE failed (rc=$rc_np) for threads $N." >&2
-        exit "$rc_np"
-    else
-        read -r el_np exp_np act_np _ _ _ st_np <<< "$out_nopause"
-        printf "%-14s %-10s %-14s %-16s %-16s %-10s\n" \
-            "NO_PAUSE" "$N" "$el_np" "$exp_np" "$act_np" "$st_np" | tee -a "$PAUSE_CMP_FILE"
-    fi
-done
-
-### ==================  perf stat Profiling (F=0.1, N=H)  ========================
-echo ""
-echo "=== Running perf stat across all 5 locks, F in {${F_TARGETS[*]}}, and N in {${THREAD_COUNTS[*]}} ==="
-{
-    echo "PERF_F_TARGETS=${F_TARGETS[*]}"
-    echo "W_F0.5=$W_05"
-    echo "W_F0.1=$W_01"
-    echo "THREADS_LIST=${THREAD_COUNTS[*]}"
-    echo "TOTAL_ITERS=$TOTAL_ITERS"
-    echo "TIMEOUT=$RUN_TIMEOUT"
-} > "$PERF_FILE"
-
-if command -v perf >/dev/null 2>&1; then
-    sudo -v
-    for idx in "${!F_TARGETS[@]}"; do
-        TARGET_F="${F_TARGETS[$idx]}"
-        W="${W_VALUES[$idx]}"
-        for L in "${LOCKS[@]}"; do
-            for N in "${THREAD_COUNTS[@]}"; do
-                echo "" | tee -a "$PERF_FILE"
-                echo "--- perf stat: Lock=$L | Threads=$N | F=$TARGET_F (W=$W) ---" | tee -a "$PERF_FILE"
-                set +e
-                timeout "$RUN_TIMEOUT" sudo perf stat -e cycles,instructions,cache-references,cache-misses,context-switches,cpu-migrations \
-                    "$BIN_PAUSE" "$L" "$TOTAL_ITERS" "$W" "$N" --bench >"${PERF_FILE}.tmp" 2>&1
-                rc_perf=$?
-                set -e
-                cat "${PERF_FILE}.tmp" | tee -a "$PERF_FILE"
-                rm -f "${PERF_FILE}.tmp"
-                if [[ "$rc_perf" -eq 124 ]]; then
-                    echo "Status: time_out (>=60s)" | tee -a "$PERF_FILE"
-                elif [[ "$rc_perf" -ne 0 ]]; then
-                    echo "Status: perf_error (rc=$rc_perf)" | tee -a "$PERF_FILE"
+            for ((r=1; r<=REPS; r++)); do
+                measure "$L" "$N" "$TARGET_F" "$W" USE_PAUSE "$r" "$BIN_PAUSE"
+                if [[ "$L" == TTAS && "$TARGET_F" == 0.1 && ( "$N" == "$H" || "$N" == "$TWO_H" ) ]]; then
+                    measure "$L" "$N" "$TARGET_F" "$W" NO_PAUSE "$r" "$BIN_NOPAUSE"
                 fi
             done
         done
     done
-else
-    echo "Warning: 'perf' command not found; skipping perf stat." | tee -a "$PERF_FILE"
-fi
+done
 
-echo ""
 echo "Correctness results saved to $VERIFY_FILE"
 echo "Benchmark results saved to $BENCH_FILE"
 echo "SPIN_HINT comparison saved to $PAUSE_CMP_FILE"
-echo "Perf results saved to $PERF_FILE"
+echo "Raw CSV saved to $CSV_FILE"
+echo "Raw benchmark outputs saved in $RUN_OUT_DIR"
+echo "Perf logs saved in $PERF_DIR"
