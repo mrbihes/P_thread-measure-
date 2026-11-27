@@ -1,0 +1,4 @@
+# Python dependencies for plotting and data analysis
+matplotlib==3.10.8
+numpy>=1.26
+pandas>=2.2

@@ -53,3 +53,4 @@ sweep: all
 plots:
 	@test -s res/8/amdahl_sweep_runs.csv && test -s res/8/amdahl_summary.txt
 	MPLBACKEND=Agg $(PYTHON) src/8/plot_increase_n.py --h "$$(sed -n 's/^H=//p' res/8/amdahl_summary.txt | head -n 1)"
+	MPLBACKEND=Agg $(PYTHON) src/8/generate_analysis.py
