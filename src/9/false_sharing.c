@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -5,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
+static pthread_barrier_t barrier;
 
 typedef struct {
     int tid;
@@ -20,11 +23,21 @@ static double now_sec(void) {
 
 static void *fs_worker(void *arg) {
     fs_arg_t *fa = (fs_arg_t *)arg;
+
     _Atomic uint64_t *slot = fa->slot;
     uint64_t n = fa->iters;
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
     for (uint64_t i = 0; i < n; i++) {
-        atomic_fetch_add_explicit(slot, 1ULL, memory_order_relaxed);
+        atomic_fetch_add_explicit(
+            slot, 1ULL, memory_order_relaxed
+        );
     }
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
@@ -90,7 +103,11 @@ int main(int argc, char *argv[]) {
         args[t].slot = slot_ptr;
     }
 
-    double t0 = now_sec();
+    if (pthread_barrier_init(&barrier, NULL, n_threads + 1) != 0) {
+        fprintf(stderr, "Error: barrier initialization failed\n");
+        exit(EXIT_FAILURE);
+    }
+
     for (int t = 0; t < n_threads; t++) {
         if (pthread_create(&threads[t], NULL, fs_worker, &args[t]) != 0) {
             fprintf(stderr, "Error: pthread_create failed\n");
@@ -98,13 +115,25 @@ int main(int argc, char *argv[]) {
             free(threads);
             free(args);
             free(buf);
+            exit(EXIT_FAILURE);
             return 1;
         }
     }
+
+    pthread_barrier_wait(&barrier);
+
+    double t0 = now_sec();
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
+    double elapsed = now_sec() - t0;
+
     for (int t = 0; t < n_threads; t++) {
         pthread_join(threads[t], NULL);
     }
-    double elapsed = now_sec() - t0;
+
+    pthread_barrier_destroy(&barrier);
 
     uint64_t sum_val = 0;
     for (int t = 0; t < n_threads; t++) {

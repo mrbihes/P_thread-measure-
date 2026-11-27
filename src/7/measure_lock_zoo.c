@@ -7,7 +7,7 @@
 #include <time.h>
 #include <pthread.h>
 #include "locks.h"
-
+static pthread_barrier_t barrier;
 //======================= COPIED from documentation =======================//
 #define NBUCKETS 64
 
@@ -77,29 +77,48 @@ static double now_sec(void) {
 
 static void *uncontended_worker(void *arg) {
     uncontended_arg_t *ta = (uncontended_arg_t *)arg;
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
     for (uint64_t i = ta->start; i < ta->end; i++) {
         uint64_t h = private_work(i, ta->W);
+
         zoo_lock_acquire(ta->lock);
         shared_work(ta->S, h, NBUCKETS);
         zoo_lock_release(ta->lock);
     }
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
 static void *fairness_worker(void *arg) {
     fairness_arg_t *fa = (fairness_arg_t *)arg;
+
     uint64_t local_count = 0;
     uint64_t idx = (uint64_t)fa->tid * 1000003ULL + 1ULL;
 
-    while (!atomic_load_explicit(fa->stop_flag, memory_order_relaxed)) {
-        uint64_t h = private_work(idx++, 0);   // W = 0
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
+    while (!atomic_load_explicit(
+               fa->stop_flag, memory_order_relaxed)) {
+
+        uint64_t h = private_work(idx++, 0);
+
         zoo_lock_acquire(fa->lock);
         shared_work(fa->S, h, NBUCKETS);
         zoo_lock_release(fa->lock);
+
         local_count++;
     }
 
     fa->acquisitions = local_count;
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
@@ -195,10 +214,13 @@ int main(int argc, char *argv[]) {
         }
         uint64_t total_iters = strtoull(argv[3], NULL, 10);
         int W = atoi(argv[4]);
-
         zoo_lock_t lock;
-        double t0 = now_sec();
         zoo_lock_init(&lock, lock_type);
+
+        if (pthread_barrier_init(&barrier, NULL, 2) != 0) {
+            fprintf(stderr, "Error: barrier initialization failed\n");
+            exit(EXIT_FAILURE);
+        }
 
         pthread_t th;
         uncontended_arg_t arg = {
@@ -216,8 +238,18 @@ int main(int argc, char *argv[]) {
             zoo_lock_destroy(&lock);
             return 1;
         }
-        pthread_join(th, NULL);
+
+        pthread_barrier_wait(&barrier);
+
+        double t0 = now_sec();
+
+        pthread_barrier_wait(&barrier);
+        pthread_barrier_wait(&barrier);
+
         double elapsed = now_sec() - t0;
+
+        pthread_join(th, NULL);
+        pthread_barrier_destroy(&barrier);
 
         zoo_lock_destroy(&lock);
         print_uncontended_result(&S, total_iters, elapsed);
@@ -240,8 +272,12 @@ int main(int argc, char *argv[]) {
         }
 
         zoo_lock_t lock;
-        double t0 = now_sec();
         zoo_lock_init(&lock, lock_type);
+
+        if (pthread_barrier_init(&barrier, NULL, n_threads + 1) != 0) {
+            fprintf(stderr, "Error: barrier initialization failed\n");
+            exit(EXIT_FAILURE);
+        }
 
         atomic_int stop_flag;
         atomic_init(&stop_flag, 0);
@@ -273,6 +309,7 @@ int main(int argc, char *argv[]) {
                 zoo_lock_destroy(&lock);
                 free(threads);
                 free(args);
+                exit(EXIT_FAILURE);
                 return 1;
             }
         }
@@ -284,14 +321,30 @@ int main(int argc, char *argv[]) {
         if (nsec_part >= 1000000000L) nsec_part = 999999999L;
         sleep_ts.tv_sec = sec_part;
         sleep_ts.tv_nsec = nsec_part;
+
+        // All workers are ready.
+        pthread_barrier_wait(&barrier);
+
+        // Start the fairness measurement.
+        double t0 = now_sec();
+
+        // Release all workers.
+        pthread_barrier_wait(&barrier);
+
         nanosleep(&sleep_ts, NULL);
 
         atomic_store_explicit(&stop_flag, 1, memory_order_release);
 
+        // Wait until every worker finishes.
+        pthread_barrier_wait(&barrier);
+
+        double elapsed = now_sec() - t0;
+
         for (int t = 0; t < n_threads; t++) {
             pthread_join(threads[t], NULL);
         }
-        double elapsed = now_sec() - t0;
+
+        pthread_barrier_destroy(&barrier);
 
         zoo_lock_destroy(&lock);
         print_fairness_result(args, n_threads, elapsed);

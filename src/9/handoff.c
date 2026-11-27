@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +10,7 @@
 #include <sched.h>
 #include <pthread.h>
 #include "locks.h"
+static pthread_barrier_t barrier;
 
 typedef struct {
     int tid;
@@ -34,19 +37,32 @@ static int pin_to_cpu(int cpu_id) {
 
 static void *handoff_worker(void *arg) {
     handoff_arg_t *ha = (handoff_arg_t *)arg;
+
     if (pin_to_cpu(ha->cpu_id) != 0) {
-        fprintf(stderr, "Warning: failed to pin thread %d to CPU %d\n", ha->tid, ha->cpu_id);
+        fprintf(stderr,
+                "Warning: failed to pin thread %d to CPU %d\n",
+                ha->tid, ha->cpu_id);
     }
 
     uint64_t count = 0;
-    while (!atomic_load_explicit(ha->stop_flag, memory_order_relaxed)) {
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
+    while (!atomic_load_explicit(
+               ha->stop_flag, memory_order_relaxed)) {
+
         zoo_lock_acquire(ha->lock);
         (*ha->shared_val)++;
         zoo_lock_release(ha->lock);
+
         count++;
     }
 
     ha->acquisitions = count;
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
@@ -84,13 +100,18 @@ int main(int argc, char *argv[]) {
         { .tid = 1, .cpu_id = cpu1, .lock = &lock, .shared_val = &shared_val, .stop_flag = &stop_flag, .acquisitions = 0 }
     };
 
-    uint64_t t0 = now_ns();
+    if (pthread_barrier_init(&barrier, NULL, 3) != 0) {
+        fprintf(stderr, "Error: barrier initialization failed\n");
+        exit(EXIT_FAILURE);
+    }    
+    
     for (int t = 0; t < 2; t++) {
         if (pthread_create(&th[t], NULL, handoff_worker, &args[t]) != 0) {
             fprintf(stderr, "Error: pthread_create failed\n");
             atomic_store_explicit(&stop_flag, 1, memory_order_release);
             for (int j = 0; j < t; j++) pthread_join(th[j], NULL);
             zoo_lock_destroy(&lock);
+            exit(EXIT_FAILURE);
             return 1;
         }
     }
@@ -102,14 +123,26 @@ int main(int argc, char *argv[]) {
     if (nsec_part >= 1000000000L) nsec_part = 999999999L;
     sleep_ts.tv_sec = sec_part;
     sleep_ts.tv_nsec = nsec_part;
+
+    pthread_barrier_wait(&barrier);
+
+    uint64_t t0 = now_ns();
+
+    pthread_barrier_wait(&barrier);
+
     nanosleep(&sleep_ts, NULL);
 
     atomic_store_explicit(&stop_flag, 1, memory_order_release);
 
+    pthread_barrier_wait(&barrier);
+
+    uint64_t elapsed_ns = now_ns() - t0;
+
     for (int t = 0; t < 2; t++) {
         pthread_join(th[t], NULL);
     }
-    uint64_t elapsed_ns = now_ns() - t0;
+
+    pthread_barrier_destroy(&barrier);
 
     zoo_lock_destroy(&lock);
 

@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -5,6 +7,7 @@
 #include <time.h>
 #include <pthread.h>
 #include "locks.h"
+static pthread_barrier_t barrier;
 
 //======================= COPIED from documentation =======================//
 #define NBUCKETS 64
@@ -65,16 +68,27 @@ static double now_sec(void) {
 static void *worker_fn(void *arg) {
     worker_arg_t *wa = (worker_arg_t *)arg;
     uint64_t count = 0;
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
     for (uint64_t i = wa->start; i < wa->end; i++) {
         uint64_t h = private_work(i, wa->W);
+
         zoo_lock_acquire(wa->lock);
         shared_work(wa->S, h, NBUCKETS);
         zoo_lock_release(wa->lock);
+
         count++;
     }
+
     wa->ops_done = count;
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
+
 
 volatile int dummy;  // to prevent compiler from optimizing away the work
 
@@ -157,7 +171,11 @@ int main(int argc, char *argv[]) {
             cur += chunk;
         }
 
-        double t0 = now_sec();
+        if (pthread_barrier_init(&barrier, NULL, n_threads + 1) != 0) {
+            fprintf(stderr, "Error: barrier initialization failed\n");
+            exit(EXIT_FAILURE);
+        }
+
         for (int t = 0; t < n_threads; t++) {
             if (pthread_create(&threads[t], NULL, worker_fn, &args[t]) != 0) {
                 fprintf(stderr, "Error: pthread_create failed\n");
@@ -165,13 +183,24 @@ int main(int argc, char *argv[]) {
                 zoo_lock_destroy(&lock);
                 free(threads);
                 free(args);
+                exit(EXIT_FAILURE);
                 return 1;
             }
         }
-        for (int t = 0; t < n_threads; t++) {
-            pthread_join(threads[t], NULL);
-        }
-        double elapsed = now_sec() - t0;
+            pthread_barrier_wait(&barrier);
+
+            double t0 = now_sec();
+
+            pthread_barrier_wait(&barrier);
+            pthread_barrier_wait(&barrier);
+
+            double elapsed = now_sec() - t0;
+
+            for (int t = 0; t < n_threads; t++) {
+                pthread_join(threads[t], NULL);
+            }
+
+            pthread_barrier_destroy(&barrier);
 
         zoo_lock_destroy(&lock);
 

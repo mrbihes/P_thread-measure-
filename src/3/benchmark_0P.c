@@ -1,10 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <pthread.h>
-
+static pthread_barrier_t barrier;
 //======================= COPIED from documentation =======================//
 #define NBUCKETS 64
 
@@ -66,10 +68,17 @@ static double now_sec(void) {
 
 static void *worker(void *arg) {
     thread_arg_t *ta = (thread_arg_t *)arg;
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
     for (uint64_t i = ta->start; i < ta->end; i++) {
         uint64_t h = private_work(i, ta->W);
-        shared_work(ta->S, h, NBUCKETS);    // NO LOCK
+        shared_work(ta->S, h, NBUCKETS);
     }
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
@@ -103,7 +112,10 @@ int main(int argc, char *argv[]) {
     uint64_t base = total_iters / (uint64_t)n_threads;
     uint64_t rem  = total_iters % (uint64_t)n_threads;
 
-    double t0 = now_sec();
+    if (pthread_barrier_init(&barrier, NULL, n_threads + 1) != 0) {
+        fprintf(stderr, "Error: barrier initialization failed\n");
+        exit(EXIT_FAILURE);
+    }
 
     for (int t = 0; t < n_threads; t++) {
         uint64_t start = (uint64_t)t * base + ((uint64_t)t < rem ? (uint64_t)t : rem);
@@ -118,15 +130,33 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "Error: pthread_create failed\n");
             free(threads);
             free(args);
+            exit(EXIT_FAILURE);
             return 1;
         }
     }
 
+    // Wait until all workers are ready.
+    pthread_barrier_wait(&barrier);
+
+    // Start measuring the parallel region.
+    double t0 = now_sec();
+
+    // Allow all workers to begin.
+    pthread_barrier_wait(&barrier);
+
+    // Wait until all workers finish their work.
+    pthread_barrier_wait(&barrier);
+
+    // Stop measuring.
+    double elapsed = now_sec() - t0;
+
+    // Join threads outside the measured region.
     for (int t = 0; t < n_threads; t++) {
         pthread_join(threads[t], NULL);
     }
 
-    double elapsed = now_sec() - t0;
+    // Release barrier resources.
+    pthread_barrier_destroy(&barrier);
 
     uint64_t expected_total    = total_iters;
     uint64_t actual_total      = S.total;

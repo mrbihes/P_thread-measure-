@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -5,7 +7,7 @@
 #include <time.h>
 #include <pthread.h>
 #include "locks.h"
-
+static pthread_barrier_t barrier;
 //======================= COPIED from documentation =======================//
 #define NBUCKETS 64
 
@@ -102,12 +104,20 @@ static int compare_with_reference(const shared_t *par, const shared_t *ref, cons
 
 static void *worker(void *arg) {
     thread_arg_t *ta = (thread_arg_t *)arg;
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
     for (uint64_t i = ta->start; i < ta->end; i++) {
         uint64_t h = private_work(i, ta->W);
+
         zoo_lock_acquire(ta->lock);
         shared_work(ta->S, h, NBUCKETS);
         zoo_lock_release(ta->lock);
     }
+
+    pthread_barrier_wait(&barrier);
+
     return NULL;
 }
 
@@ -152,7 +162,10 @@ int main(int argc, char *argv[]) {
     uint64_t base = total_iters / (uint64_t)n_threads;
     uint64_t rem  = total_iters % (uint64_t)n_threads;
 
-    double t0 = now_sec();
+    if (pthread_barrier_init(&barrier, NULL, n_threads + 1) != 0) {
+        fprintf(stderr, "Error: barrier initialization failed\n");
+        exit(EXIT_FAILURE);
+    }
 
     for (int t = 0; t < n_threads; t++) {
         uint64_t start = (uint64_t)t * base + ((uint64_t)t < rem ? (uint64_t)t : rem);
@@ -169,15 +182,25 @@ int main(int argc, char *argv[]) {
             zoo_lock_destroy(&lock);
             free(threads);
             free(args);
+            exit(EXIT_FAILURE);
             return 1;
         }
     }
+
+    pthread_barrier_wait(&barrier);
+
+    double t0 = now_sec();
+
+    pthread_barrier_wait(&barrier);
+    pthread_barrier_wait(&barrier);
+
+    double elapsed = now_sec() - t0;
 
     for (int t = 0; t < n_threads; t++) {
         pthread_join(threads[t], NULL);
     }
 
-    double elapsed = now_sec() - t0;
+    pthread_barrier_destroy(&barrier);
 
     zoo_lock_destroy(&lock);
     free(threads);

@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -5,6 +6,8 @@
 #include <stdatomic.h>
 #include <time.h>
 #include <pthread.h>
+
+static pthread_barrier_t barrier;
 
 //======================= COPIED from documentation =======================//
 #define NBUCKETS 64
@@ -85,12 +88,15 @@ static double now_sec(void) {
 
 static void *worker(void *arg) {
     thread_arg_t *ta = (thread_arg_t *)arg;
+    pthread_barrier_wait(&barrier); // Ready
+    pthread_barrier_wait(&barrier); // Start
     for (uint64_t i = ta->start; i < ta->end; i++) {
         uint64_t h = private_work(i, ta->W);
         peterson_lock(ta->id);
         shared_work(ta->S, h, NBUCKETS);
         peterson_unlock(ta->id);
     }
+    pthread_barrier_wait(&barrier); // Finish
     return NULL;
 }
 
@@ -118,7 +124,10 @@ int main(int argc, char *argv[]) {
     thread_arg_t args[2];
     uint64_t mid = total_iters / 2ULL;
 
-    double t0 = now_sec();
+    if (pthread_barrier_init(&barrier, NULL, 3) != 0) {
+        fprintf(stderr, "Error: pthread_barrier_init failed\n");
+        return EXIT_FAILURE;
+    }
 
     for (int t = 0; t < 2; t++) {
         args[t].id    = t;
@@ -133,11 +142,16 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    pthread_barrier_wait(&barrier); // Ready
+    double t0 = now_sec();
+    pthread_barrier_wait(&barrier); // Start
+    pthread_barrier_wait(&barrier); // Finish
+    double elapsed = now_sec() - t0;
+
     for (int t = 0; t < 2; t++) {
         pthread_join(threads[t], NULL);
     }
-
-    double elapsed = now_sec() - t0;
+    pthread_barrier_destroy(&barrier);
 
     uint64_t expected_total    = total_iters;
     uint64_t actual_total      = S.total;
