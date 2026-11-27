@@ -1,0 +1,5 @@
+placement,cpu_numbers,elapsed_ns,total_acquisitions,ns_per_handoff,acq_t0,acq_t1,status
+smt_siblings,N/A,0,0,N/A,0,0,not_available
+diff_cores_same_socket,"0,1",1000098505,12860712,77.7639,6432505,6428207,OK
+diff_socket_numa,N/A,0,0,N/A,0,0,not_supported
+unpinned,UNPINNED,1000092684,13894734,71.9764,6945841,6948893,OK

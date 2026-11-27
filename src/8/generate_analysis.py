@@ -5,7 +5,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-ROOT=Path(__file__).resolve().parent.parent
+ROOT=Path(__file__).resolve().parent.parent.parent
 RES=ROOT/'res'; OUT=ROOT/'report'; FIG=OUT/'figures'; DER=OUT/'derived'
 FIG.mkdir(exist_ok=True); DER.mkdir(exist_ok=True)
 H=6; NS=[1,2,4,6,8,12]; I=15111111
