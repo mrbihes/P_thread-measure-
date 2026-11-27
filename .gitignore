@@ -21,7 +21,6 @@ Thumbs.db
 logs/
 tmp/
 temp/
-*.md
 
 # Common dependency & build folders
 node_modules/
@@ -33,3 +32,5 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+trash/
+backups/
